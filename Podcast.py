@@ -13,7 +13,6 @@ import http.client
 import logging
 from logging import Logger
 import os
-import shutil
 import textwrap
 import urllib.error
 import urllib.parse
@@ -21,27 +20,6 @@ import urllib.request
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup, Tag
-
-
-class PodcastURLopener(urllib.request.FancyURLopener):
-    """This is just FancyURLopener with an overridden sub-class for error 206.
-
-       The error means a partial file is being sent,
-       which is ok in this case - so silently ignores the error.
-    """
-
-    def http_error_206(self, url, fp, errcode, errmsg, headers, data=None):
-        pass
-
-
-def append_then_remove(src_name, dst_name):
-    """Append to the end of destination and unlink the source."""
-    fsrc = open(src_name, 'rb')
-    fdst = open(dst_name, 'ab')
-    shutil.copyfileobj(fsrc, fdst)
-    fsrc.close()
-    fdst.close()
-    os.unlink(src_name)
 
 
 def human_bytes(value):
@@ -223,22 +201,52 @@ class PodcastItem:
         l: Logger = self.log
         file_data = self.file_data
         url = self.url
-        file_temp = self.file_temp
         sizesofar = os.stat(file_data).st_size
         size = self.size
-        r: urllib.request = urllib.request
+        bs = 1024 * 8
 
         l.info(f"{file_data} partially retrieved - resuming")
         l.debug(f"only {sizesofar:d}<{size:d} received")
+        req = urllib.request.Request(
+            url, headers={"Range": f"bytes={sizesofar}-"}
+        )
         try:
-            r._urlopener = PodcastURLopener()
-            r._urlopener.addheader("Range", f"bytes={sizesofar}-")
-            r.urlretrieve(url, file_temp, reporthook=self.reporthook)
-            r._urlopener = urllib.request.FancyURLopener()
-            append_then_remove(file_temp, file_data)
+            with urllib.request.urlopen(req) as fp:
+                if fp.status == http.client.PARTIAL_CONTENT:
+                    mode = "ab"
+                    self._sizesofar = sizesofar
+                else:
+                    l.warning(
+                        f"{file_data} server ignored Range "
+                        f"(status {fp.status}), restarting"
+                    )
+                    mode = "wb"
+                    self._sizesofar = 0
+
+                cl = fp.headers.get("Content-Length")
+                expected = int(cl) if cl is not None else -1
+                read = 0
+                blocknum = 0
+                if self._verbose:
+                    self.reporthook(blocknum, bs, expected)
+
+                with open(file_data, mode) as f:
+                    while block := fp.read(bs):
+                        read += len(block)
+                        f.write(block)
+                        blocknum += 1
+                        if self._verbose:
+                            self.reporthook(blocknum, bs, expected)
+
+                if expected >= 0 and read < expected:
+                    l.info(
+                        f"Failed resuming {file_data} "
+                        f"({read}/{expected} bytes)"
+                    )
+                    return False
             return True
-        except urllib.error.ContentTooShortError:
-            self.remove_file(file_temp, url)
+        except urllib.error.URLError as e:
+            l.warning(f"failed to resume {url}: {e}")
             return False
 
     # noinspection PyUnresolvedReferences
