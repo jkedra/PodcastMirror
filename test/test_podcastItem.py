@@ -24,7 +24,6 @@ class TestPodcastItem(TestCase):
         self.assertIsNotNone(pi.myname)
         self.assertIsNotNone(pi.file)
         self.assertIsNotNone(pi.file_data)
-        self.assertIsNotNone(pi.file_temp)
         self.assertIsNotNone(pi.file_txt)
 
     def test_download(self):
@@ -50,7 +49,6 @@ class TestPodcastItem(TestCase):
             pi = PodcastItem(item)
             pi.size = 5
             pi.file_data = os.path.join(tmpdir, "ep.m4a")
-            pi.file_temp = pi.file_data + ".part"
 
             with patch(
                 "urllib.request.urlopen", return_value=FakeResp(b"12345")
@@ -58,6 +56,5 @@ class TestPodcastItem(TestCase):
                 pi.download()
 
             self.assertTrue(os.path.exists(pi.file_data))
-            self.assertFalse(os.path.exists(pi.file_temp))
             with open(pi.file_data, "rb") as f:
                 self.assertEqual(f.read(), b"12345")

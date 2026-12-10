@@ -81,7 +81,6 @@ class PodcastItem:
         self.myname = None
         self.file = None
         self.file_data = None
-        self.file_temp = None
         self.file_txt = None
         self.init_filenaming_scheme()
 
@@ -100,13 +99,11 @@ class PodcastItem:
         :myname: customized item name - shall be common for all items)
         :file:   local file basename (no suffix) for txt and audio
         :file_data: filename for storing media
-        :file_temp: filename for storing temporary media file
         :file_txt: filename for storing text description for matching media
         """
         self.myname = self.name
         self.file = self.remote_file_base
         self.file_data = self.remote_file_name
-        self.file_temp = self.file_data + '.part'
         self.file_txt = self.file + '.txt'
 
     def reporthook(self, blocks_read, block_size, total_size):
@@ -235,29 +232,27 @@ class PodcastItem:
         """
         l: Logger = self.log
         file_data = self.file_data
-        file_temp = self.file_temp
 
         self.remove_file(self.file_data)
-        self.remove_file(file_temp)
 
         l.info(f"Downloading {file_data}")
         try:
             self._sizesofar = 0
             with urllib.request.urlopen(self.url, timeout=30) as fp:
-                read, expected = self._stream_to_file(fp, file_temp, "wb")
+                read, expected = self._stream_to_file(fp, file_data, "wb")
                 if expected >= 0 and read < expected:
                     raise urllib.error.ContentTooShortError(
                         f"retrieval incomplete: got {read} of {expected}",
-                        (file_temp, fp.headers),
+                        (file_data, fp.headers),
                     )
-            os.replace(file_temp, file_data)
             return True
         except (
             urllib.error.URLError,
             OSError,
             hc.HTTPException,
         ):
-            self.remove_file(file_temp, self.url)
+            if os.path.exists(file_data) and os.stat(file_data).st_size == 0:
+                self.remove_file(file_data, self.url)
             l.info(f"Failed downloading {file_data}")
             return False
 
@@ -379,10 +374,15 @@ class Podcast:
         return self
 
     def __next__(self):
-        if self.index == 0:
-            raise StopIteration
-        self.index -= 1
-        return self._pi_cls(self.podcasts[self.index])
+        while self.index > 0:
+            self.index -= 1
+            try:
+                return self._pi_cls(self.podcasts[self.index])
+            except (TypeError, ValueError) as e:
+                logging.getLogger("__main__").warning(
+                    f"Skipping invalid RSS item: {e}"
+                )
+        raise StopIteration
 
     def __repr__(self):
         return f"{self.__class__.__name__}('{self.url}')"

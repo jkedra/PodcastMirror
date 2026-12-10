@@ -1,3 +1,4 @@
+import io
 import logging
 from types import SimpleNamespace
 from unittest import TestCase
@@ -7,7 +8,7 @@ from bs4 import BeautifulSoup
 
 from DAB import DABItem
 import Mirror
-from Podcast import PodcastItem, human_bytes
+from Podcast import Podcast, PodcastItem, human_bytes
 
 
 def make_item(title="DAB: Q&A? January 01, 2026", url="https://ex.com/a.m4a"):
@@ -94,3 +95,27 @@ class TestPodcastUnit(TestCase):
         args = SimpleNamespace(verbose=3, silent=True)
         Mirror.initLog(logger, args, logfile=None)
         self.assertEqual(logger.level, logging.DEBUG)
+
+    def test_podcast_skips_invalid_rss_item(self):
+        rss = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <rss><channel>
+            <item><title>Broken without enclosure</title></item>
+            <item>
+                <title>Valid</title>
+                <enclosure url="https://ex.com/ok.m4a" type="audio/mp4"/>
+                <pubDate>Thu, 01 Jan 2026 12:00:00 +0000</pubDate>
+            </item>
+        </channel></rss>"""
+
+        class FakeFeed(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch("urllib.request.urlopen", return_value=FakeFeed(rss)):
+            items = list(Podcast("https://ex.com/rss"))
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].name, "Valid")

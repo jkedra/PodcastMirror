@@ -33,6 +33,5 @@ class DABItem(PodcastItem):
               'ext': self.remote_file_suffix}
         self.file = '{date:%Y%m%d}_{name}'.format(**ff)
         self.file_data = '{date:%Y%m%d}_{name}{ext}'.format(**ff)
-        self.file_temp = self.file_data + '.part'
         self.file_txt = self.file + '.txt'
 
