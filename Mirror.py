@@ -77,6 +77,25 @@ def initParser():
     return p.parse_args()
 
 
+def mirror_podcasts(baseurl, args, log):
+    for pi in Podcast(baseurl, DABItem):
+        podcast_age = datetime.datetime.now() - pi.date
+        if podcast_age > datetime.timedelta(days=args.days):
+            log.debug(f"{pi.name} {pi.date} too old")
+            continue
+
+        # can you ever download the file, reiterate if not
+        try:
+            pi.getsize()
+        except (IOError, TypeError) as e:
+            print(f"IOError, TypeError {e}")
+            continue
+
+        verbose = args.verbose and args.verbose > 1 and not args.silent
+        pi.download_description()
+        pi.download(verbose)
+
+
 # MAIN PROGRAM STARTS HERE
 # KeyboardInterrupt
 args = initParser()
@@ -99,19 +118,10 @@ if not os.path.isdir(target_dir):
 log.debug(f"changing dir to {target_dir}")
 os.chdir(target_dir)
 
-for pi in Podcast(baseurl, DABItem):
-    podcast_age = datetime.datetime.now() - pi.date
-    if podcast_age > datetime.timedelta(days=args.days):
-        log.debug(f"{pi.name} {pi.date} too old")
-        continue
-
-    # can you ever download the file, reiterate if not
-    try:
-        pi.getsize()
-    except (IOError, TypeError) as e:
-        print(f"IOError, TypeError {e}")
-        continue
-
-    verbose = args.verbose and args.verbose > 1 and not args.silent
-    pi.download_description()
-    pi.download(verbose)
+try:
+    mirror_podcasts(baseurl, args, log)
+except KeyboardInterrupt:
+    log.info("Interrupted by user")
+    if not args.silent:
+        print("\nInterrupted by user", file=sys.stderr)
+    sys.exit(130)

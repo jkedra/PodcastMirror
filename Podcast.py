@@ -71,7 +71,11 @@ class PodcastItem:
         self.name = item.title.string.strip()
         self.url = item.find('enclosure')['url']
         self.date = datetime.datetime(*eut.parsedate(item.pubDate.string)[:6])
-        self.descr = item.description.string.strip()
+        self.descr = (
+            item.description.string.strip()
+            if item.description and item.description.string
+            else ""
+        )
 
         self.remote_file_name = os.path.basename(self.url)
         (self.remote_file_base,
@@ -136,8 +140,10 @@ class PodcastItem:
         """Dump the podcast item description into a file."""
         if os.path.exists(self.file_txt):
             return
-        bf = BeautifulSoup(self.descr, 'lxml').contents[0].get_text()
-        descr = f"{self.name}\n{bf}\n"
+        bf = BeautifulSoup(self.descr, 'lxml').get_text().strip()
+        if not bf:
+            self.log.warning(f"{self.name} no description :(")
+        descr = f"{self.name}\n{bf}\n" if bf else f"{self.name}\n"
         with open(self.file_txt, mode="w") as f:
             f.write(descr)
 
@@ -148,7 +154,12 @@ class PodcastItem:
         :returns: Size of object in bytes.
         """
         o = urlparse(url or self.url)
-        conn = http.client.HTTPConnection(o.netloc)
+        conn_cls = (
+            http.client.HTTPSConnection
+            if o.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = conn_cls(o.netloc)
         conn.request("HEAD", o.path)
         res = conn.getresponse()
 
