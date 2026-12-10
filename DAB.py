@@ -23,10 +23,11 @@ class DABItem(PodcastItem):
                        r'July|August|September|October|November|December).*')
         self.myname = p.sub(r'\1', self.name)
         safe_name = (
-            re.sub(r'[/\\]+', '_', self.myname)
+            re.sub(r'[/\\:*?"<>|\x00-\x1f]+', '_', self.myname)
             .replace('&', 'and')
             .replace(' ', '_')
         )
+        safe_name = re.sub(r'_+', '_', safe_name).strip('._') or 'episode'
         ff = {'date': self.date,
               'name': safe_name,
               'ext': self.remote_file_suffix}

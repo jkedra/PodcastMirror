@@ -31,26 +31,27 @@ import datetime
 # import mp3
 
 
-def initLog(log, args):
+def initLog(log, args, logfile=None):
     """Initialize logging system
 
     :params log: logger object
     :params args: argsparse.parse_args()
+    :params logfile: optional log file path
     """
-    log_levels = {None: logging.WARN,
+    log_levels = {0: logging.WARNING,
                   1: logging.INFO,
                   2: logging.DEBUG}
 
-    log.setLevel(log_levels[args.verbose])
+    verbosity = min(args.verbose or 0, 2)
+    log.setLevel(log_levels[verbosity])
 
-    if args.logfile:
-        chnLog = logging.FileHandler(args.logfile, mode='a')
+    if logfile:
+        chnLog = logging.FileHandler(os.path.abspath(logfile), mode='a')
         chnLog.setFormatter(
             logging.Formatter("%(asctime)s [%(levelname)s]: %(message)s"))
         log.addHandler(chnLog)
 
     if not args.silent:
-        # create console handler and set level to debug
         chnStr = logging.StreamHandler()
         chnStr.setFormatter(logging.Formatter("%(levelname)s:%(message)s"))
         log.addHandler(chnStr)
@@ -68,8 +69,8 @@ def initParser():
                    help="increases verbosity")
     p.add_argument("-d", "--days", type=int, default=30,
                    help="how far in the past go")
-    p.add_argument("-t", "--target", default="DATA",
-                   help="target data directory")
+    p.add_argument("-t", "--target", default=None,
+                   help="target data directory (overrides config)")
     p.add_argument("-l", "--logfile",
                    help="logging to file, log file path required")
     p.add_argument("-s", "--silent", action="store_true",
@@ -79,7 +80,12 @@ def initParser():
 
 def mirror_podcasts(baseurl, args, log):
     for pi in Podcast(baseurl, DABItem):
-        podcast_age = datetime.datetime.now() - pi.date
+        now = (
+            datetime.datetime.now(pi.date.tzinfo)
+            if pi.date.tzinfo is not None
+            else datetime.datetime.now()
+        )
+        podcast_age = now - pi.date
         if podcast_age > datetime.timedelta(days=args.days):
             log.debug(f"{pi.name} {pi.date} too old")
             continue
@@ -88,40 +94,51 @@ def mirror_podcasts(baseurl, args, log):
         try:
             pi.getsize()
         except (IOError, TypeError) as e:
-            print(f"IOError, TypeError {e}")
+            log.warning(f"Failed to get size for {pi.name}: {e}")
             continue
 
-        verbose = args.verbose and args.verbose > 1 and not args.silent
+        verbose = bool(args.verbose and args.verbose > 1 and not args.silent)
         pi.download_description()
         pi.download(verbose)
 
 
-# MAIN PROGRAM STARTS HERE
-# KeyboardInterrupt
-args = initParser()
-log = logging.getLogger(__name__)
-initLog(log, args)
+def main():
+    args = initParser()
+    config = configparser.ConfigParser()
+    cf = config.read(['mirror.cfg', os.path.expanduser('~/.mirror.cfg')])
+    if not cf:
+        print("config file not found", file=sys.stderr)
+        sys.exit(1)
 
-config = configparser.ConfigParser()
-cf = config.read(['mirror.cfg', os.path.expanduser('~/.mirror.cfg')])
-if len(cf) == 0:
-    print("config file not found")
-    sys.exit(-1)
-else:
+    logfile = args.logfile or config.get("Mirror", "log", fallback=None)
+    if logfile:
+        logfile = os.path.expanduser(logfile)
+
+    log = logging.getLogger(__name__)
+    initLog(log, args, logfile=logfile)
     log.debug("config file %s" % str(cf))
 
-baseurl = config.get("RSS", "baseurl")
-target_dir = config.get("Mirror", "data") or args.target
+    baseurl = config.get("RSS", "baseurl")
+    target_dir = (
+        args.target
+        or config.get("Mirror", "data", fallback=None)
+        or "DATA"
+    )
+    target_dir = os.path.expanduser(target_dir)
 
-if not os.path.isdir(target_dir):
-    os.makedirs(target_dir)
-log.debug(f"changing dir to {target_dir}")
-os.chdir(target_dir)
+    if not os.path.isdir(target_dir):
+        os.makedirs(target_dir)
+    log.debug(f"changing dir to {target_dir}")
+    os.chdir(target_dir)
 
-try:
-    mirror_podcasts(baseurl, args, log)
-except KeyboardInterrupt:
-    log.info("Interrupted by user")
-    if not args.silent:
-        print("\nInterrupted by user", file=sys.stderr)
-    sys.exit(130)
+    try:
+        mirror_podcasts(baseurl, args, log)
+    except KeyboardInterrupt:
+        log.info("Interrupted by user")
+        if not args.silent:
+            print("\nInterrupted by user", file=sys.stderr)
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

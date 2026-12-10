@@ -9,24 +9,22 @@ Created on Tue Feb  3 12:19:07 2015
 # TODO: https://www.crummy.com/software/BeautifulSoup/bs4/doc/#method-names
 import datetime
 import email.utils as eut
-import http.client
+import http.client as hc
 import logging
 from logging import Logger
 import os
-import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
 
 
 def human_bytes(value):
     if value < 1024 * 1024:
-        return '%dkB' % (value /1024)
-    elif value > 1024 * 1024:
-        return '%dMB' % (value /1024/1024)
+        return '%dkB' % (value / 1024)
+    return '%dMB' % (value / 1024 / 1024)
 
 
 class PodcastItem:
@@ -41,21 +39,37 @@ class PodcastItem:
     You might need to override init_filenaming_scheme method.
     """
 
-    def __init__(self, item):
-        if type(item) is not Tag:
-            return
+    def __init__(self, item, log=None):
+        if not isinstance(item, Tag):
+            raise TypeError(
+                f"Expected bs4.element.Tag, got {type(item).__name__}"
+            )
         self.item = item
-        self.log: Logger = logging.getLogger("__main__")
-        self.name = item.title.string.strip()
-        self.url = item.find('enclosure')['url']
-        self.date = datetime.datetime(*eut.parsedate(item.pubDate.string)[:6])
-        self.descr = (
-            item.description.string.strip()
-            if item.description and item.description.string
-            else ""
-        )
+        self.log: Logger = log or logging.getLogger("__main__")
 
-        self.remote_file_name = os.path.basename(self.url)
+        title_tag = item.find('title')
+        if not title_tag or not title_tag.get_text(strip=True):
+            raise ValueError("Missing <title> in RSS item")
+        self.name = title_tag.get_text(strip=True)
+
+        enclosure = item.find('enclosure')
+        if not enclosure or not enclosure.get('url'):
+            raise ValueError("Missing <enclosure url=...> in RSS item")
+        self.url = enclosure['url']
+
+        pub_tag = item.find('pubDate') or item.find('pubdate')
+        if not pub_tag:
+            raise ValueError("Missing <pubDate> in RSS item")
+        try:
+            self.date = eut.parsedate_to_datetime(pub_tag.get_text(strip=True))
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"Invalid <pubDate>: {e}") from e
+
+        descr_tag = item.find('description')
+        self.descr = descr_tag.get_text().strip() if descr_tag else ""
+
+        url_path = urlparse(self.url).path
+        self.remote_file_name = os.path.basename(url_path)
         (self.remote_file_base,
          self.remote_file_suffix) = os.path.splitext(self.remote_file_name)
 
@@ -104,7 +118,7 @@ class PodcastItem:
         total_size = self.size
         if not blocks_read:
             return
-        if total_size < 0:
+        if total_size <= 0:
             # Unknown size
             print(' Read %d blocks' % blocks_read)
         else:
@@ -122,40 +136,60 @@ class PodcastItem:
         if not bf:
             self.log.warning(f"{self.name} no description :(")
         descr = f"{self.name}\n{bf}\n" if bf else f"{self.name}\n"
-        with open(self.file_txt, mode="w") as f:
+        with open(self.file_txt, mode="w", encoding="utf-8") as f:
             f.write(descr)
 
-    def getsize(self, url=None):
+    def getsize(self, url=None, _redirects=0, timeout=15):
         """Return Content-Length value for given URL. Follow redirs.
 
         :param url: http url
         :returns: Size of object in bytes.
         """
-        o = urlparse(url or self.url)
-        conn_cls = (
-            http.client.HTTPSConnection
-            if o.scheme == "https"
-            else http.client.HTTPConnection
-        )
-        conn = conn_cls(o.netloc)
-        conn.request("HEAD", o.path)
-        res = conn.getresponse()
+        if _redirects > 10:
+            raise IOError("Too many redirects")
 
-        # https://docs.python.org/2/library/httplib.html
-        statuses = (http.client.MOVED_PERMANENTLY, http.client.FOUND)
-        if res.status in statuses:
-            # print res.reason, ": ", res.getheader('location')
-            # recurrent!
-            return self.getsize(res.getheader('location'))
-        elif res.status == http.client.OK:
-            # inne interesujace tagi: etag
-            self.size = int(res.getheader('content-length'))
-            return self.size
-        else:
-            self.log.warning("getsize() UNKNOWN PROBLEM")
-            print("{}: {} ".format(res.reason, res.getheader('location')))
-            print(res.getheaders())
-            raise IOError
+        target_url = url or self.url
+        o = urlparse(target_url)
+        path = o.path or "/"
+        if o.query:
+            path = f"{path}?{o.query}"
+
+        conn_cls = (
+            hc.HTTPSConnection
+            if o.scheme == "https"
+            else hc.HTTPConnection
+        )
+        conn = conn_cls(o.netloc, timeout=timeout)
+        try:
+            conn.request("HEAD", path)
+            res = conn.getresponse()
+
+            statuses = (
+                hc.MOVED_PERMANENTLY,
+                hc.FOUND,
+                hc.SEE_OTHER,
+                hc.TEMPORARY_REDIRECT,
+                hc.PERMANENT_REDIRECT,
+            )
+            if res.status in statuses:
+                location = res.getheader('location')
+                if not location:
+                    raise IOError("Redirect without Location header")
+                next_url = urljoin(target_url, location)
+                return self.getsize(next_url, _redirects + 1, timeout)
+            elif res.status == hc.OK:
+                cl = res.getheader('content-length')
+                if cl is None:
+                    raise IOError("Missing Content-Length header")
+                self.size = int(cl)
+                return self.size
+            else:
+                self.log.warning(
+                    f"getsize() failed: {res.status} {res.reason}"
+                )
+                raise IOError(f"HTTP {res.status}: {res.reason}")
+        finally:
+            conn.close()
 
     def remove_file(self, path, url=None):
         """Cleanup (unlink path) after an exception.
@@ -174,6 +208,25 @@ class PodcastItem:
             sizesofar = os.stat(self.file_data).st_size
             return sizesofar == size
 
+    def _stream_to_file(self, fp, path, mode="wb"):
+        bs = 1024 * 8
+        cl = fp.headers.get("Content-Length")
+        expected = int(cl) if cl is not None else -1
+        read = 0
+        blocknum = 0
+        if self._verbose:
+            self.reporthook(blocknum, bs, expected)
+
+        with open(path, mode) as f:
+            while block := fp.read(bs):
+                read += len(block)
+                f.write(block)
+                blocknum += 1
+                if self._verbose:
+                    self.reporthook(blocknum, bs, expected)
+
+        return read, expected
+
     def download_full(self):
         """Download the complete file from the beginning.
 
@@ -182,18 +235,29 @@ class PodcastItem:
         """
         l: Logger = self.log
         file_data = self.file_data
-        retrieve = urllib.request.urlretrieve
+        file_temp = self.file_temp
 
         self.remove_file(self.file_data)
-        self.remove_file(self.file_temp)
+        self.remove_file(file_temp)
 
         l.info(f"Downloading {file_data}")
         try:
-            retrieve(self.url, file_data, reporthook=self.reporthook)
+            self._sizesofar = 0
+            with urllib.request.urlopen(self.url, timeout=30) as fp:
+                read, expected = self._stream_to_file(fp, file_temp, "wb")
+                if expected >= 0 and read < expected:
+                    raise urllib.error.ContentTooShortError(
+                        f"retrieval incomplete: got {read} of {expected}",
+                        (file_temp, fp.headers),
+                    )
+            os.replace(file_temp, file_data)
             return True
-        except urllib.error.ContentTooShortError:
-            self.remove_file(file_data, self.url)
-            # do not cleanup - will be continued later
+        except (
+            urllib.error.URLError,
+            OSError,
+            hc.HTTPException,
+        ):
+            self.remove_file(file_temp, self.url)
             l.info(f"Failed downloading {file_data}")
             return False
 
@@ -203,7 +267,6 @@ class PodcastItem:
         url = self.url
         sizesofar = os.stat(file_data).st_size
         size = self.size
-        bs = 1024 * 8
 
         l.info(f"{file_data} partially retrieved - resuming")
         l.debug(f"only {sizesofar:d}<{size:d} received")
@@ -211,8 +274,8 @@ class PodcastItem:
             url, headers={"Range": f"bytes={sizesofar}-"}
         )
         try:
-            with urllib.request.urlopen(req) as fp:
-                if fp.status == http.client.PARTIAL_CONTENT:
+            with urllib.request.urlopen(req, timeout=30) as fp:
+                if fp.status == hc.PARTIAL_CONTENT:
                     mode = "ab"
                     self._sizesofar = sizesofar
                 else:
@@ -223,20 +286,7 @@ class PodcastItem:
                     mode = "wb"
                     self._sizesofar = 0
 
-                cl = fp.headers.get("Content-Length")
-                expected = int(cl) if cl is not None else -1
-                read = 0
-                blocknum = 0
-                if self._verbose:
-                    self.reporthook(blocknum, bs, expected)
-
-                with open(file_data, mode) as f:
-                    while block := fp.read(bs):
-                        read += len(block)
-                        f.write(block)
-                        blocknum += 1
-                        if self._verbose:
-                            self.reporthook(blocknum, bs, expected)
+                read, expected = self._stream_to_file(fp, file_data, mode)
 
                 if expected >= 0 and read < expected:
                     l.info(
@@ -245,7 +295,18 @@ class PodcastItem:
                     )
                     return False
             return True
-        except urllib.error.URLError as e:
+        except urllib.error.HTTPError as e:
+            if e.code == hc.REQUESTED_RANGE_NOT_SATISFIABLE:
+                l.warning(f"{file_data} range invalid (416), removing partial")
+                self.remove_file(file_data)
+                return False
+            l.warning(f"failed to resume {url}: {e}")
+            return False
+        except (
+            urllib.error.URLError,
+            OSError,
+            hc.HTTPException,
+        ) as e:
             l.warning(f"failed to resume {url}: {e}")
             return False
 
@@ -299,16 +360,20 @@ class Podcast:
 
     """
 
-    def __init__(self, url, podcastitem_cls=PodcastItem):
+    def __init__(self, url, podcastitem_cls=PodcastItem, timeout=30):
         self.index = 0
         self.url = url
         self._pi_cls = podcastitem_cls
+        self.podcasts = []
         try:
-            self.soup = BeautifulSoup(urllib.request.urlopen(url), features="xml")
-            self.podcasts = self.soup.findAll('item')
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                self.soup = BeautifulSoup(resp.read(), features="xml")
+            self.podcasts = self.soup.find_all('item')
             self.index = len(self.podcasts)
-        except urllib.error.URLError as e:
-            print("%s" % e.strerror)
+        except (urllib.error.URLError, OSError) as e:
+            logging.getLogger("__main__").error(
+                f"Failed to fetch feed {url}: {e}"
+            )
 
     def __iter__(self):
         return self
@@ -321,23 +386,3 @@ class Podcast:
 
     def __repr__(self):
         return f"{self.__class__.__name__}('{self.url}')"
-
-
-def test_podcast():
-    return Podcast('http://feeds.feedburner.com/dailyaudiobible/')
-
-
-def test_podcastitem():
-    p = test_podcast()
-    return next(p)
-
-
-def test_podcastitems():
-    for pi in test_podcast():
-        print(textwrap.dedent(f"""
-                myname:{pi.myname}
-                        date:{pi.date}
-                    filename:{pi.file_data}
-                        base: {pi.file_base}
-                        sufx: {pi.file_suffix}
-                """))

@@ -1,6 +1,7 @@
 import io
 import os
 import tempfile
+import urllib.error
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -50,7 +51,7 @@ class TestPartialDownload(TestCase):
             pi = make_podcast_item(path, size=10)
             captured = {}
 
-            def fake_urlopen(req):
+            def fake_urlopen(req, **kwargs):
                 captured["range"] = req.get_header("Range")
                 return FakeResponse(
                     b"EFGHIJ", status=206, headers={"Content-Length": "6"}
@@ -72,7 +73,7 @@ class TestPartialDownload(TestCase):
 
             pi = make_podcast_item(path, size=10)
 
-            def fake_urlopen(req):
+            def fake_urlopen(req, **kwargs):
                 return FakeResponse(
                     b"0123456789", status=200, headers={"Content-Length": "10"}
                 )
@@ -92,7 +93,7 @@ class TestPartialDownload(TestCase):
 
             pi = make_podcast_item(path, size=10)
 
-            def fake_urlopen(req):
+            def fake_urlopen(req, **kwargs):
                 return FakeResponse(
                     b"EF", status=206, headers={"Content-Length": "6"}
                 )
@@ -103,3 +104,20 @@ class TestPartialDownload(TestCase):
             self.assertFalse(ok)
             with open(path, "rb") as f:
                 self.assertEqual(f.read(), b"ABCDEF")
+
+    def test_resume_416_removes_partial_and_returns_false(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "ep.m4a")
+            with open(path, "wb") as f:
+                f.write(b"ABCD")
+
+            pi = make_podcast_item(path, size=10)
+            err = urllib.error.HTTPError(
+                pi.url, 416, "Range Not Satisfiable", {}, None
+            )
+
+            with patch("urllib.request.urlopen", side_effect=err):
+                ok = pi.download_continue()
+
+            self.assertFalse(ok)
+            self.assertFalse(os.path.exists(path))
