@@ -22,8 +22,13 @@ class DABItem(PodcastItem):
         p = re.compile(r'(.*?)\s+(January|February|March|April|May|June|'
                        r'July|August|September|October|November|December).*')
         self.myname = p.sub(r'\1', self.name)
+        safe_name = (
+            re.sub(r'[/\\]+', '_', self.myname)
+            .replace('&', 'and')
+            .replace(' ', '_')
+        )
         ff = {'date': self.date,
-              'name': self.myname.replace(' ', ''),
+              'name': safe_name,
               'ext': self.remote_file_suffix}
         self.file = '{date:%Y%m%d}_{name}'.format(**ff)
         self.file_data = '{date:%Y%m%d}_{name}{ext}'.format(**ff)
